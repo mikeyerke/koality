@@ -573,7 +573,7 @@ def _dates_as_text(value: Any) -> Any:  # noqa: ANN401
 
 def _filter_columns(filters: dict[str, dict[str, Any]], *, fetched: bool) -> set[str]:
     """Return the columns of `filters`; unless the data is fetched, a naming-only identifier filter isn't read."""
-    return {
+    columns = {
         _filter["column"]
         for _filter in filters.values()
         if "column" in _filter
@@ -585,6 +585,7 @@ def _filter_columns(filters: dict[str, dict[str, Any]], *, fetched: bool) -> set
             or (_filter.get("value") is None and _filter.get("operator", "=") == "!=")
         )
     }
+    return {name for column in columns for name in _fetch_filter_columns(column)} if fetched else columns
 
 
 def _required_columns(check: DataQualityCheck, *, fetched: bool = True, keys: bool = True) -> dict[str, set[str]]:  # noqa: C901
@@ -809,6 +810,29 @@ def _expression_columns(column: str) -> list[str]:
         for names in _column_references(parsed, frozenset())
         if not (len(names) == 1 and _PLAIN_NAME.fullmatch(names[0]) and _binds_without_table(names[0]))
     ]
+
+
+def _fetch_filter_columns(column: str) -> set[str]:
+    """Return the source columns needed to evaluate a filter on fetched rows."""
+    if _is_plain_name(column):
+        return {column}
+    parsed = _parsed_condition(column)
+    if not isinstance(parsed, dict) or (parsed.get("left") or {}).get("class") == "COLUMN_REF":
+        return {column}
+    if any(expression.get("class") in {"SUBQUERY", "STAR"} for expression in _json_objects(parsed)):
+        return {column}
+    tokens = duckdb.tokenize(column)
+    encoded = column.encode()
+    quoted = {
+        encoded[pos : tokens[i + 1][0] if i + 1 < len(tokens) else len(encoded)].decode().strip()
+        for i, (pos, kind) in enumerate(tokens)
+        if kind == duckdb.token_type.identifier and encoded[pos : pos + 1] == b'"'
+    }
+    return {
+        quote_identifier(names[0]) if quote_identifier(names[0]) in quoted else names[0]
+        for names in _column_references(parsed, frozenset())
+        if not (len(names) == 1 and _PLAIN_NAME.fullmatch(names[0]) and _binds_without_table(names[0]))
+    }
 
 
 def _column_references(expression: object, parameters: frozenset[str]) -> Iterable[list[str]]:
